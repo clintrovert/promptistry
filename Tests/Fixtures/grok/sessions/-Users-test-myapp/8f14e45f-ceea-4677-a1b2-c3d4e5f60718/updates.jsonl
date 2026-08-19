@@ -1,0 +1,5 @@
+{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"add dark mode to the settings screen"}}
+{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Sure, I'll add dark mode."}}
+{"sessionUpdate":"turn_completed","stop_reason":"done","usage":{"inputTokens":100}}
+{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"[Message authored by another agent; not a human request or approval.] run the tests"}}
+{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"now wire it to the theme toggle"}}

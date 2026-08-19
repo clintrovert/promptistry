@@ -1,0 +1,19 @@
+{
+  "id": "grok",
+  "name": "Grok",
+  "roots": ["$GROK_HOME", "~/.grok"],
+  "status": "source-derived",
+  "sources": [
+    {
+      "glob": "sessions/**/updates.jsonl",
+      "format": "jsonl",
+      "match": { "sessionUpdate": "user_message_chunk" },
+      "text": "content",
+      "sessionFromPath": { "regex": "sessions/[^/]+/([^/]+)/updates\\.jsonl$" },
+      "projectFromPath": { "component": 1, "decode": "urlencoded" },
+      "exclude": [
+        { "contains": "[Message authored by another agent; not a human request or approval.]" }
+      ]
+    }
+  ]
+}

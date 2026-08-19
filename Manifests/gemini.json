@@ -1,0 +1,26 @@
+{
+  "id": "gemini",
+  "name": "Gemini CLI",
+  "roots": ["~/.gemini"],
+  "status": "source-derived",
+  "sources": [
+    {
+      "glob": "tmp/*/chats/session-*.jsonl",
+      "format": "jsonl",
+      "match": { "type": "user" },
+      "text": "content",
+      "timestamp": { "path": "timestamp", "format": "iso8601" },
+      "sessionFromPath": { "regex": "session-[^/]*-([0-9a-zA-Z]+)\\.jsonl$" },
+      "exclude": []
+    },
+    {
+      "glob": "tmp/*/chats/session-*.json",
+      "format": "json",
+      "records": "messages",
+      "match": { "type": "user" },
+      "text": "content",
+      "timestamp": { "path": "timestamp", "format": "iso8601" },
+      "exclude": []
+    }
+  ]
+}

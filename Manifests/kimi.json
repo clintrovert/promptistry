@@ -1,0 +1,24 @@
+{
+  "id": "kimi",
+  "name": "Kimi Code",
+  "roots": ["$KIMI_CODE_HOME", "~/.kimi-code", "~/.kimi"],
+  "status": "source-derived",
+  "sources": [
+    {
+      "glob": "sessions/**/wire.jsonl",
+      "format": "jsonl",
+      "match": { "type": ["turn.prompt", "turn.steer"], "origin.kind": "user" },
+      "text": "input",
+      "sessionFromPath": { "regex": "sessions/[^/]+/([^/]+)/" },
+      "exclude": []
+    },
+    {
+      "glob": "sessions/**/context.jsonl",
+      "format": "jsonl",
+      "match": { "role": "user" },
+      "text": "content",
+      "sessionFromPath": { "regex": "sessions/[^/]+/([^/]+)/" },
+      "exclude": []
+    }
+  ]
+}

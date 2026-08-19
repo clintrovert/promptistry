@@ -1,0 +1,75 @@
+{
+  "id": "claude",
+  "name": "Claude Code",
+  "roots": [
+    "$CLAUDE_CONFIG_DIR",
+    "~/.claude"
+  ],
+  "status": "verified",
+  "sources": [
+    {
+      "glob": "history.jsonl",
+      "format": "jsonl",
+      "text": "display",
+      "timestamp": {
+        "path": "timestamp",
+        "format": "unixMillis"
+      },
+      "session": "sessionId",
+      "project": "project",
+      "exclude": [
+        {
+          "prefix": "/"
+        }
+      ]
+    },
+    {
+      "glob": "projects/*/*.jsonl",
+      "format": "jsonl",
+      "match": {
+        "type": "user",
+        "isSidechain": false,
+        "message.role": "user"
+      },
+      "text": "message.content",
+      "timestamp": {
+        "path": "timestamp",
+        "format": "iso8601"
+      },
+      "session": "sessionId",
+      "project": "cwd",
+      "exclude": [
+        {
+          "prefix": "<command-name>"
+        },
+        {
+          "prefix": "<local-command"
+        },
+        {
+          "prefix": "<system-reminder"
+        },
+        {
+          "prefix": "<user-prompt-submit-hook"
+        },
+        {
+          "prefix": "Caveat: The messages below were generated"
+        },
+        {
+          "prefix": "[Request interrupted"
+        },
+        {
+          "contains": "<command-message>"
+        },
+        {
+          "prefix": "Base directory for this skill:"
+        },
+        {
+          "contains": "<command-contents>"
+        },
+        {
+          "prefix": "<task-notification"
+        }
+      ]
+    }
+  ]
+}

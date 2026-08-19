@@ -1,0 +1,22 @@
+{
+  "id": "codex",
+  "name": "Codex",
+  "roots": ["$CODEX_HOME", "~/.codex"],
+  "status": "verified",
+  "sources": [
+    {
+      "glob": "sessions/**/rollout-*.jsonl",
+      "format": "jsonl",
+      "match": { "type": "event_msg", "payload.type": "user_message" },
+      "text": "payload.message",
+      "timestamp": { "path": "timestamp", "format": "iso8601" },
+      "sessionFromPath": { "regex": "rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$" },
+      "exclude": [
+        { "prefix": "The following is the Codex agent history" },
+        { "prefix": "<user_instructions>" },
+        { "prefix": "<environment_context>" },
+        { "prefix": "<ENVIRONMENT_CONTEXT>" }
+      ]
+    }
+  ]
+}

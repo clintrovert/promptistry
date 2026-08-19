@@ -1,0 +1,5 @@
+{"type":"turn.prompt","input":[{"type":"text","text":"profile the startup time and find the bottleneck"}],"origin":{"kind":"user"}}
+{"type":"context.append_message","message":{"role":"assistant","content":[{"type":"text","text":"Profiling now."}]}}
+{"type":"turn.steer","input":[{"type":"text","text":"focus on the database layer"}],"origin":{"kind":"user"}}
+{"type":"turn.prompt","input":[{"type":"text","text":"synthetic subagent task"}],"origin":{"kind":"agent"}}
+{"type":"turn.ended"}
