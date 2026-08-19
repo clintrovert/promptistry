@@ -1,0 +1,14 @@
+{
+  "id": "opencode",
+  "name": "OpenCode",
+  "roots": ["$XDG_DATA_HOME/opencode", "~/.local/share/opencode"],
+  "status": "verified",
+  "sources": [
+    {
+      "format": "sqlite",
+      "path": "opencode.db",
+      "query": "SELECT json_extract(p.data,'$.text') AS text, m.session_id AS session, s.directory AS project, m.time_created AS ts_ms FROM part p JOIN message m ON m.id = p.message_id JOIN session s ON s.id = m.session_id WHERE json_extract(m.data,'$.role') = 'user' AND json_extract(p.data,'$.type') = 'text' AND s.parent_id IS NULL AND m.time_created > ? ORDER BY m.time_created",
+      "exclude": []
+    }
+  ]
+}

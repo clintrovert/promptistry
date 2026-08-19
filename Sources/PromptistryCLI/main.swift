@@ -269,7 +269,16 @@ func cmdDoctor() throws {
             continue
         }
         var fileCount = 0
-        for s in m.sources { fileCount += Glob.matchCount(root: root, pattern: s.glob) }
+        for s in m.sources {
+            if s.format == "sqlite" {
+                if let p = s.path,
+                   FileManager.default.fileExists(atPath: root.appendingPathComponent(p).path) {
+                    fileCount += 1
+                }
+            } else if let g = s.glob {
+                fileCount += Glob.matchCount(root: root, pattern: g)
+            }
+        }
         let cfg = config.tools[m.id]
         let sinceStr = cfg?.since.map { $0.timeIntervalSince1970 == 0 ? "backfilled" : "since \(day($0))" } ?? "unconfigured"
         let drift = fileCount == 0 ? "  ⚠️ no files match — format drift or empty history" : ""

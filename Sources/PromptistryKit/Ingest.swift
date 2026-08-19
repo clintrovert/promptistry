@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 /// Walks a manifest's sources, parses new records, filters and redacts them,
 /// and writes prompts into the store. Incremental: byte offsets per file for
@@ -33,7 +34,18 @@ public struct IngestEngine {
         var stats = Stats()
         guard let root = manifest.resolveRoot(override: rootOverride) else { return stats }
         for source in manifest.sources {
-            let files = Glob.match(root: root, pattern: source.glob)
+            if source.format == "sqlite" {
+                guard let rel = source.path else { continue }
+                let file = root.appendingPathComponent(rel)
+                if FileManager.default.fileExists(atPath: file.path) {
+                    stats.filesScanned += 1
+                    try scanSQLite(file, manifest: manifest, source: source,
+                                   since: since, stats: &stats)
+                }
+                continue
+            }
+            guard let glob = source.glob else { continue }
+            let files = Glob.match(root: root, pattern: glob)
             for file in files {
                 stats.filesScanned += 1
                 try scanFile(file, root: root, manifest: manifest, source: source,
@@ -100,6 +112,76 @@ public struct IngestEngine {
         }
     }
 
+    /// sqlite source: run the manifest's read-only query against the tool's
+    /// database, incrementally via a ts_ms cursor persisted in `sources`.
+    /// The query's `?` is bound to the last seen cursor (0 on first scan).
+    private func scanSQLite(_ file: URL, manifest: ToolManifest,
+                            source: ToolManifest.Source, since: Date?,
+                            stats: inout Stats) throws {
+        guard let query = source.query else { return }
+        let fm = FileManager.default
+        guard let attrs = try? fm.attributesOfItem(atPath: file.path),
+              let inode = attrs[.systemFileNumber] as? UInt64 else { return }
+        let cursor = try store.offset(path: file.path, inode: inode)
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
+            sqlite3_close(db)
+            return
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 500)  // the tool may be writing (WAL)
+
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK, let stmt else { return }
+        defer { sqlite3_finalize(stmt) }
+        if sqlite3_bind_parameter_count(stmt) >= 1 {
+            sqlite3_bind_int64(stmt, 1, cursor)
+        }
+        var cols: [String: Int32] = [:]
+        for i in 0..<sqlite3_column_count(stmt) {
+            cols[String(cString: sqlite3_column_name(stmt, i))] = i
+        }
+        guard let textIdx = cols["text"] else { return }
+
+        func columnString(_ name: String) -> String? {
+            guard let i = cols[name], let c = sqlite3_column_text(stmt, i) else { return nil }
+            return String(cString: c)
+        }
+
+        var newCursor = cursor
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            var ts = Date()
+            if let i = cols["ts_ms"] {
+                let ms = sqlite3_column_int64(stmt, i)
+                if ms > 0 { ts = Date(timeIntervalSince1970: Double(ms) / 1000) }
+                newCursor = max(newCursor, ms)
+            }
+            guard let c = sqlite3_column_text(stmt, textIdx) else { continue }
+            let raw = String(cString: c)
+            guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            stats.recordsMatched += 1
+            if let excludes = source.exclude,
+               excludes.contains(where: { Self.excluded(raw, rule: $0) }) {
+                stats.excluded += 1
+                continue
+            }
+            if let since, ts < since { continue }
+            let project = columnString("project")
+            if isDenied(project) { continue }
+            let redacted = redactor.redact(raw)
+            for (k, v) in redacted.hits { stats.redactionHits[k, default: 0] += v }
+            if let inserted = try? store.insert(NewPrompt(
+                tool: manifest.id, text: redacted.text, timestamp: ts,
+                project: project, session: columnString("session"))) {
+                if inserted { stats.inserted += 1 } else { stats.duplicates += 1 }
+            }
+        }
+        if newCursor != cursor {
+            try store.setOffset(path: file.path, inode: inode, offset: newCursor)
+        }
+    }
+
     private func process(_ record: Any, relPath: String, mtime: Date,
                          manifest: ToolManifest, source: ToolManifest.Source,
                          since: Date?, stats: inout Stats) {
@@ -110,7 +192,8 @@ public struct IngestEngine {
             }
         }
         // text extraction
-        guard let raw = JSONPath.extractText(JSONPath.value(record, path: source.text)),
+        guard let textPath = source.text,
+              let raw = JSONPath.extractText(JSONPath.value(record, path: textPath)),
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         stats.recordsMatched += 1
 

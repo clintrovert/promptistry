@@ -13,8 +13,10 @@ public struct ToolManifest: Codable, Sendable {
     public var sources: [Source]
 
     public struct Source: Codable, Sendable {
-        public var glob: String
-        /// "jsonl" (one record per line) or "json" (whole-file document).
+        /// File pattern relative to the root (jsonl/json formats).
+        public var glob: String?
+        /// "jsonl" (one record per line), "json" (whole-file document), or
+        /// "sqlite" (query a database via `path` + `query`).
         public var format: String
         /// For format "json": dotted path to the array of records ("" = document root).
         public var records: String?
@@ -24,7 +26,15 @@ public struct ToolManifest: Codable, Sendable {
         public var match: [String: MatchValue]?
         /// Dotted path to prompt text: a string, or an array of parts
         /// (strings, or objects whose `type == "text"` carry a `text` field).
-        public var text: String
+        /// Required for jsonl/json formats.
+        public var text: String?
+        /// sqlite format: database file relative to the root.
+        public var path: String?
+        /// sqlite format: read-only SELECT returning columns aliased
+        /// `text` (required), and optionally `session`, `project`, `ts_ms`
+        /// (unix millis). Must contain one `?` placeholder bound to the
+        /// incremental cursor (last seen ts_ms; 0 on first scan).
+        public var query: String?
         public var timestamp: Timestamp?
         public var session: String?
         public var sessionFromPath: PathExtract?

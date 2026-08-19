@@ -1,11 +1,14 @@
 import Foundation
 import PromptistryKit
+import SQLite3
 
 // Minimal test harness — XCTest doesn't ship with Command Line Tools.
 // Run with `swift run ptests`; exits 1 on any failure.
 
 var failures = 0
 var current = ""
+
+enum Err: Error { case msg(String) }
 
 func check(_ cond: Bool, _ msg: String, file: String = #fileID, line: Int = #line) {
     if !cond {
@@ -58,7 +61,7 @@ func scanFixture(_ id: String, store: Store) throws -> IngestEngine.Stats {
 
 test("all manifests parse") {
     let all = try ManifestLoader.load(from: manifestsDir)
-    checkEqual(all.map(\.id).sorted(), ["claude", "codex", "gemini", "grok", "kimi"])
+    checkEqual(all.map(\.id).sorted(), ["claude", "codex", "gemini", "grok", "kimi", "opencode"])
     for m in all { check(!m.sources.isEmpty, "\(m.id) has no sources") }
 }
 
@@ -130,6 +133,64 @@ test("gemini: user records, string and part-array content") {
     let texts = try store.search("", limit: 100).map(\.text)
     checkEqual(texts.sorted(),
                ["add a healthcheck endpoint", "scaffold a fastapi service with docker"])
+}
+
+test("opencode: sqlite source, subagent + non-text filtered, cursor incremental") {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("pbtest-oc-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+    // Build a miniature opencode.db matching the real 1.18 schema subset.
+    var db: OpaquePointer?
+    let dbPath = dir.appendingPathComponent("opencode.db").path
+    guard sqlite3_open(dbPath, &db) == SQLITE_OK else { throw Err.msg("open fixture db") }
+    func exec(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Err.msg("sql failed: \(sql) — \(String(cString: sqlite3_errmsg(db)))")
+        }
+    }
+    try exec("""
+        CREATE TABLE session(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT NOT NULL);
+        CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
+                             time_created INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT NOT NULL,
+                          session_id TEXT NOT NULL, data TEXT NOT NULL);
+        INSERT INTO session VALUES('ses_main', NULL, '/Users/test/myapp');
+        INSERT INTO session VALUES('ses_sub', 'ses_main', '/Users/test/myapp');
+        INSERT INTO message VALUES('m1','ses_main',1000,'{"role":"user"}');
+        INSERT INTO message VALUES('m2','ses_main',2000,'{"role":"assistant"}');
+        INSERT INTO message VALUES('m3','ses_sub',3000,'{"role":"user"}');
+        INSERT INTO part VALUES('p1','m1','ses_main','{"type":"text","text":"deploy the staging env"}');
+        INSERT INTO part VALUES('p2','m1','ses_main','{"type":"file","filename":"a.png"}');
+        INSERT INTO part VALUES('p3','m2','ses_main','{"type":"text","text":"assistant reply"}');
+        INSERT INTO part VALUES('p4','m3','ses_sub','{"type":"text","text":"subagent internal prompt"}');
+        """)
+    sqlite3_close(db)
+
+    let url = tempStoreURL(); defer { try? FileManager.default.removeItem(at: url) }
+    let store = try Store(url: url, keyProvider: EphemeralKeyProvider())
+    let engine = IngestEngine(store: store)
+    let m = try manifest("opencode")
+    var stats = try engine.scan(m, rootOverride: dir.path)
+    let prompts = try store.search("", limit: 10)
+    checkEqual(prompts.map(\.text), ["deploy the staging env"], "only main-session user text")
+    checkEqual(prompts.first?.session, "ses_main", "session column")
+    checkEqual(prompts.first?.project, "/Users/test/myapp", "project column")
+    checkEqual(stats.inserted, 1)
+
+    // Cursor: rescan ingests nothing; a later row is picked up.
+    stats = try engine.scan(m, rootOverride: dir.path)
+    checkEqual(stats.inserted + stats.duplicates, 0, "cursor did not hold")
+    guard sqlite3_open(dbPath, &db) == SQLITE_OK else { throw Err.msg("reopen fixture db") }
+    try exec("""
+        INSERT INTO message VALUES('m4','ses_main',4000,'{"role":"user"}');
+        INSERT INTO part VALUES('p5','m4','ses_main','{"type":"text","text":"now run the smoke tests"}');
+        """)
+    sqlite3_close(db)
+    stats = try engine.scan(m, rootOverride: dir.path)
+    checkEqual(stats.inserted, 1, "new row after cursor")
+    checkEqual(try store.count(), 2)
 }
 
 // MARK: - Redaction

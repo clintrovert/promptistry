@@ -18,6 +18,7 @@ logs with FSEvents and tails only new bytes:
 | Grok | `~/.grok/sessions/**/updates.jsonl` (ACP `user_message_chunk`) | source-derived |
 | Kimi Code | `~/.kimi-code/sessions/**/wire.jsonl` (`turn.prompt`/`turn.steer`) | source-derived |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.jsonl` | source-derived |
+| OpenCode | `~/.local/share/opencode/opencode.db` (SQLite) | verified |
 
 "Source-derived" adapters were built by reading the tool's actual source
 (not docs, which were stale for two of them) but haven't been exercised
@@ -25,9 +26,15 @@ against real logs yet — the first time you use that tool, run
 `promptistry doctor` to confirm capture, and `promptistry probe <logfile>` if
 the format drifted.
 
+Adapters come in three source formats: `jsonl` (tailed by byte offset),
+`json` (whole-document), and `sqlite` — a read-only SELECT against the
+tool's own database with an incremental timestamp cursor, which is how
+OpenCode is captured. Newer harnesses are trending toward SQLite stores,
+so new tools often need only a manifest with a query, not code.
+
 Machine-generated "user" messages (Codex approval assessments, Grok
-agent-authored messages, Kimi non-user origins, Claude Code skill
-expansions and sidechains) are filtered by per-manifest exclude rules.
+agent-authored messages, Kimi non-user origins, OpenCode subagent
+sessions, Claude Code skill expansions and sidechains) are filtered by per-manifest exclude rules.
 
 ## Privacy
 
