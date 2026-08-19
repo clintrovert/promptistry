@@ -15,8 +15,9 @@ public struct ToolManifest: Codable, Sendable {
     public struct Source: Codable, Sendable {
         /// File pattern relative to the root (jsonl/json formats).
         public var glob: String?
-        /// "jsonl" (one record per line), "json" (whole-file document), or
-        /// "sqlite" (query a database via `path` + `query`).
+        /// "jsonl" (one record per line), "json" (whole-file document),
+        /// "sqlite" (query a database via `path`/`glob` + `query`), or
+        /// "lines" (plain-text files; `linePattern` captures the prompt).
         public var format: String
         /// For format "json": dotted path to the array of records ("" = document root).
         public var records: String?
@@ -32,9 +33,12 @@ public struct ToolManifest: Codable, Sendable {
         public var path: String?
         /// sqlite format: read-only SELECT returning columns aliased
         /// `text` (required), and optionally `session`, `project`, `ts_ms`
-        /// (unix millis). Must contain one `?` placeholder bound to the
-        /// incremental cursor (last seen ts_ms; 0 on first scan).
+        /// (unix millis) and `cursor` (monotonic id; defaults to ts_ms).
+        /// Must contain one `?` placeholder bound to the incremental cursor
+        /// (last seen value; 0 on first scan).
         public var query: String?
+        /// lines format: regex applied per line; capture group 1 is the prompt.
+        public var linePattern: String?
         public var timestamp: Timestamp?
         public var session: String?
         public var sessionFromPath: PathExtract?

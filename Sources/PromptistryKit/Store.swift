@@ -43,8 +43,17 @@ public final class Store {
         }
         if FileManager.default.fileExists(atPath: url.path) {
             let blob = try Data(contentsOf: url)
-            let plain = try StoreCrypto.open(blob, key: try keyProvider.key())
-            try deserialize(plain)
+            do {
+                let plain = try StoreCrypto.open(blob, key: try keyProvider.key())
+                try deserialize(plain)
+            } catch let e as CryptoKitError {
+                // Key rotated (e.g. an old keychain ACL became unreachable and
+                // was replaced). The store is derived data: preserve the old
+                // blob for forensics and rebuild from the tools' logs.
+                let backup = url.appendingPathExtension("undecryptable-\(Int(Date().timeIntervalSince1970))")
+                try? FileManager.default.moveItem(at: url, to: backup)
+                _ = e
+            }
         }
         try migrate()
     }

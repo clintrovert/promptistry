@@ -35,9 +35,14 @@ public struct IngestEngine {
         guard let root = manifest.resolveRoot(override: rootOverride) else { return stats }
         for source in manifest.sources {
             if source.format == "sqlite" {
-                guard let rel = source.path else { continue }
-                let file = root.appendingPathComponent(rel)
-                if FileManager.default.fileExists(atPath: file.path) {
+                var files: [URL] = []
+                if let rel = source.path {
+                    let f = root.appendingPathComponent(rel)
+                    if FileManager.default.fileExists(atPath: f.path) { files.append(f) }
+                } else if let glob = source.glob {
+                    files = Glob.match(root: root, pattern: glob)
+                }
+                for file in files {
                     stats.filesScanned += 1
                     try scanSQLite(file, manifest: manifest, source: source,
                                    since: since, stats: &stats)
@@ -65,7 +70,7 @@ public struct IngestEngine {
         let mtime = (attrs[.modificationDate] as? Date) ?? Date()
         let relPath = String(file.path.dropFirst(root.path.count).drop(while: { $0 == "/" }))
 
-        if source.format == "jsonl" {
+        if source.format == "jsonl" || source.format == "lines" {
             var offset = try store.offset(path: file.path, inode: inode)
             if offset > size { offset = 0 }  // truncated → restart
             guard offset < size else { return }
@@ -82,11 +87,27 @@ public struct IngestEngine {
                 consumed = data.count  // no newline at all: whole chunk, best effort
             }
             let chunk = data.prefix(consumed)
-            for line in chunk.split(separator: UInt8(ascii: "\n")) {
-                guard !line.isEmpty,
-                      let obj = try? JSONSerialization.jsonObject(with: Data(line)) else { continue }
-                process(obj, relPath: relPath, mtime: mtime, manifest: manifest,
-                        source: source, since: since, stats: &stats)
+            if source.format == "lines" {
+                let re = source.linePattern.flatMap { try? NSRegularExpression(pattern: $0) }
+                for line in chunk.split(separator: UInt8(ascii: "\n")) {
+                    guard let text = String(data: Data(line), encoding: .utf8) else { continue }
+                    var captured = text
+                    if let re {
+                        let range = NSRange(text.startIndex..., in: text)
+                        guard let m = re.firstMatch(in: text, range: range), m.numberOfRanges > 1,
+                              let r = Range(m.range(at: 1), in: text) else { continue }
+                        captured = String(text[r])
+                    }
+                    processText(captured, relPath: relPath, ts: mtime, manifest: manifest,
+                                source: source, since: since, stats: &stats)
+                }
+            } else {
+                for line in chunk.split(separator: UInt8(ascii: "\n")) {
+                    guard !line.isEmpty,
+                          let obj = try? JSONSerialization.jsonObject(with: Data(line)) else { continue }
+                    process(obj, relPath: relPath, mtime: mtime, manifest: manifest,
+                            source: source, since: since, stats: &stats)
+                }
             }
             try store.setOffset(path: file.path, inode: inode, offset: offset + Int64(consumed))
         } else {
@@ -155,7 +176,10 @@ public struct IngestEngine {
             if let i = cols["ts_ms"] {
                 let ms = sqlite3_column_int64(stmt, i)
                 if ms > 0 { ts = Date(timeIntervalSince1970: Double(ms) / 1000) }
-                newCursor = max(newCursor, ms)
+                if cols["cursor"] == nil { newCursor = max(newCursor, ms) }
+            }
+            if let i = cols["cursor"] {
+                newCursor = max(newCursor, sqlite3_column_int64(stmt, i))
             }
             guard let c = sqlite3_column_text(stmt, textIdx) else { continue }
             let raw = String(cString: c)
@@ -235,6 +259,32 @@ public struct IngestEngine {
             if inserted { stats.inserted += 1 } else { stats.duplicates += 1 }
         } catch {
             // One bad record shouldn't kill the scan.
+        }
+    }
+
+    /// Shared tail for records whose text is already extracted (lines format).
+    private func processText(_ raw: String, relPath: String, ts: Date,
+                             manifest: ToolManifest, source: ToolManifest.Source,
+                             since: Date?, stats: inout Stats) {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        stats.recordsMatched += 1
+        if let excludes = source.exclude,
+           excludes.contains(where: { Self.excluded(raw, rule: $0) }) {
+            stats.excluded += 1
+            return
+        }
+        if let since, ts < since { return }
+        var session: String?
+        if let spec = source.sessionFromPath { session = Self.extract(from: relPath, spec: spec) }
+        var project: String?
+        if let spec = source.projectFromPath { project = Self.extract(from: relPath, spec: spec) }
+        if isDenied(project) { return }
+        let redacted = redactor.redact(raw)
+        for (k, v) in redacted.hits { stats.redactionHits[k, default: 0] += v }
+        if let inserted = try? store.insert(NewPrompt(
+            tool: manifest.id, text: redacted.text, timestamp: ts,
+            project: project, session: session)) {
+            if inserted { stats.inserted += 1 } else { stats.duplicates += 1 }
         }
     }
 
@@ -339,10 +389,17 @@ public enum Glob {
     public static func match(root: URL, pattern: String) -> [URL] {
         guard let regex = compile(pattern) else { return [] }
         let fm = FileManager.default
-        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey],
-                                     options: [.skipsHiddenFiles]) else { return [] }
+        // Hidden files are included (aider's history is a dotfile); heavy
+        // VCS/dependency dirs are pruned for speed.
+        guard let en = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey]) else { return [] }
+        let pruned: Set<String> = [".git", "node_modules", ".build", ".venv", "venv"]
         var out: [URL] = []
         for case let url as URL in en {
+            if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true,
+               pruned.contains(url.lastPathComponent) {
+                en.skipDescendants()
+                continue
+            }
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
             let rel = String(url.path.dropFirst(root.path.count).drop(while: { $0 == "/" }))
             let range = NSRange(rel.startIndex..., in: rel)

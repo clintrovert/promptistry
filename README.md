@@ -19,6 +19,9 @@ logs with FSEvents and tails only new bytes:
 | Kimi Code | `~/.kimi-code/sessions/**/wire.jsonl` (`turn.prompt`/`turn.steer`) | source-derived |
 | Gemini CLI | `~/.gemini/tmp/*/chats/session-*.jsonl` | source-derived |
 | OpenCode | `~/.local/share/opencode/opencode.db` (SQLite) | verified |
+| Qwen Code | `~/.qwen/tmp/*/chats/*.jsonl` | source-derived |
+| Copilot CLI | `~/.copilot/session-store.db` (SQLite) | source-derived |
+| aider | `<project>/.aider.chat.history.md` (see below) | source-derived |
 
 "Source-derived" adapters were built by reading the tool's actual source
 (not docs, which were stale for two of them) but haven't been exercised
@@ -26,11 +29,27 @@ against real logs yet — the first time you use that tool, run
 `promptistry doctor` to confirm capture, and `promptistry probe <logfile>` if
 the format drifted.
 
-Adapters come in three source formats: `jsonl` (tailed by byte offset),
-`json` (whole-document), and `sqlite` — a read-only SELECT against the
-tool's own database with an incremental timestamp cursor, which is how
-OpenCode is captured. Newer harnesses are trending toward SQLite stores,
-so new tools often need only a manifest with a query, not code.
+Adapters come in four source formats: `jsonl` (tailed by byte offset),
+`json` (whole-document), `lines` (plain text, a regex captures the
+prompt — how aider's markdown history is read), and `sqlite` — a
+read-only SELECT against the tool's own database with an incremental
+cursor (timestamp or monotonic id), which is how OpenCode and Copilot
+CLI are captured. Newer harnesses are trending toward SQLite stores, so
+new tools often need only a manifest with a query, not code.
+
+**aider** keeps its history per-project (`.aider.chat.history.md` in
+each repo), so there is no central root to watch. Point the adapter at
+the directory containing your projects: set `$AIDER_PROJECTS`, or edit
+`roots` in `~/.promptistry/manifests/aider.json` (e.g. `"~/code"`).
+Until then the adapter stays dormant.
+
+**Amp** and **Cursor CLI** are researched but not yet shipped: both
+require a logged-in session before they write anything capturable.
+Amp's threads are cloud-side (`~/.local/share/amp` holds only a device
+id pre-login). Cursor CLI writes `~/.cursor/chats/<md5-cwd>/<uuid>/
+store.db`, but its `blobs` table holds protobuf-encoded conversation
+state that needs a real sample to decode — log in, run one prompt, and
+open an issue (or a PR) with the schema.
 
 Machine-generated "user" messages (Codex approval assessments, Grok
 agent-authored messages, Kimi non-user origins, OpenCode subagent

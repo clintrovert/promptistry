@@ -58,6 +58,9 @@ if [[ "${1:-}" == "--install" ]]; then
     rm -rf /Applications/Promptistry.app
     cp -R "$APP" /Applications/
     mkdir -p "$HOME/.local/bin" "$HOME/.local/bin/Manifests"
+    # rm first: overwriting a signed binary in place invalidates the kernel's
+    # signature cache and the next exec dies with SIGKILL.
+    rm -f "$HOME/.local/bin/promptistry"
     cp "$ROOT/dist/bin/promptistry" "$HOME/.local/bin/promptistry"
     cp "$ROOT/Manifests/"*.json "$HOME/.local/bin/Manifests/"
     echo "installed: /Applications/Promptistry.app and ~/.local/bin/promptistry"

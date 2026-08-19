@@ -61,7 +61,7 @@ func scanFixture(_ id: String, store: Store) throws -> IngestEngine.Stats {
 
 test("all manifests parse") {
     let all = try ManifestLoader.load(from: manifestsDir)
-    checkEqual(all.map(\.id).sorted(), ["claude", "codex", "gemini", "grok", "kimi", "opencode"])
+    checkEqual(all.map(\.id).sorted(), ["aider", "claude", "codex", "copilot", "gemini", "grok", "kimi", "opencode", "qwen"])
     for m in all { check(!m.sources.isEmpty, "\(m.id) has no sources") }
 }
 
@@ -193,6 +193,76 @@ test("opencode: sqlite source, subagent + non-text filtered, cursor incremental"
     checkEqual(try store.count(), 2)
 }
 
+test("qwen: typed prompts kept, tool_result turns dropped") {
+    let url = tempStoreURL(); defer { try? FileManager.default.removeItem(at: url) }
+    let store = try Store(url: url, keyProvider: EphemeralKeyProvider())
+    _ = try scanFixture("qwen", store: store)
+    let prompts = try store.search("", limit: 10)
+    checkEqual(prompts.map(\.text).sorted(),
+               ["add retries with backoff", "convert the config loader to async"])
+    checkEqual(prompts.first?.session, "sess-77", "session_id column")
+}
+
+test("aider: lines format, dotfile glob, commands excluded") {
+    let url = tempStoreURL(); defer { try? FileManager.default.removeItem(at: url) }
+    let store = try Store(url: url, keyProvider: EphemeralKeyProvider())
+    let m = try manifest("aider")
+    let root = fixtures.appendingPathComponent("aider").path
+    _ = try IngestEngine(store: store).scan(m, rootOverride: root)
+    let texts = try store.search("", limit: 10).map(\.text)
+    checkEqual(texts.sorted(), ["make the parser stream tokens", "now add tests for it"])
+    check(!texts.contains("/diff"), "slash command captured")
+    check(!texts.contains { $0.contains("Sure — updating") }, "assistant text leaked")
+}
+
+test("copilot: turns schema, id cursor") {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("pbtest-cp-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var db: OpaquePointer?
+    let dbPath = dir.appendingPathComponent("session-store.db").path
+    guard sqlite3_open(dbPath, &db) == SQLITE_OK else { throw Err.msg("open fixture db") }
+    func exec(_ sql: String) throws {
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw Err.msg("sql failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+    }
+    // Mirrors the real ~/.copilot/session-store.db schema (v1.0.80).
+    try exec("""
+        CREATE TABLE sessions(id TEXT PRIMARY KEY, cwd TEXT, repository TEXT,
+            created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
+        CREATE TABLE turns(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL,
+            turn_index INTEGER NOT NULL, user_message TEXT, assistant_response TEXT,
+            timestamp TEXT DEFAULT (datetime('now')));
+        INSERT INTO sessions(id, cwd) VALUES('s1', '/Users/test/myapp');
+        INSERT INTO turns(session_id, turn_index, user_message, assistant_response, timestamp)
+            VALUES('s1', 0, 'wire up the ci pipeline', 'done', '2026-08-18 10:00:00');
+        INSERT INTO turns(session_id, turn_index, user_message, timestamp)
+            VALUES('s1', 1, NULL, '2026-08-18 10:01:00');
+        """)
+    sqlite3_close(db)
+
+    let url = tempStoreURL(); defer { try? FileManager.default.removeItem(at: url) }
+    let store = try Store(url: url, keyProvider: EphemeralKeyProvider())
+    let engine = IngestEngine(store: store)
+    let m = try manifest("copilot")
+    var stats = try engine.scan(m, rootOverride: dir.path)
+    let prompts = try store.search("", limit: 10)
+    checkEqual(prompts.map(\.text), ["wire up the ci pipeline"], "user_message rows only")
+    checkEqual(prompts.first?.project, "/Users/test/myapp", "cwd as project")
+    checkEqual(stats.inserted, 1)
+
+    // id cursor holds; a later turn is picked up even within the same second.
+    stats = try engine.scan(m, rootOverride: dir.path)
+    checkEqual(stats.inserted + stats.duplicates, 0, "cursor did not hold")
+    guard sqlite3_open(dbPath, &db) == SQLITE_OK else { throw Err.msg("reopen") }
+    try exec("INSERT INTO turns(session_id, turn_index, user_message, timestamp) VALUES('s1', 2, 'now deploy it', '2026-08-18 10:00:00');")
+    sqlite3_close(db)
+    stats = try engine.scan(m, rootOverride: dir.path)
+    checkEqual(stats.inserted, 1, "new turn after id cursor")
+}
+
 // MARK: - Redaction
 
 test("redactor patterns") {
@@ -260,10 +330,15 @@ test("encrypted at rest, reopen, wrong key") {
     check(blob.range(of: Data(sentinel.utf8)) == nil, "plaintext leaked into on-disk store")
     let reopened = try Store(url: url, keyProvider: key)
     checkEqual(try reopened.search("sentinel").count, 1, "reopen lost data")
-    do {
-        _ = try Store(url: url, keyProvider: EphemeralKeyProvider())
-        check(false, "wrong key should throw")
-    } catch {}
+    // Wrong key = key rotation: the store is derived data, so the old blob is
+    // preserved as .undecryptable-* and a fresh store opens (rebuilt by rescan).
+    let rotated = try Store(url: url, keyProvider: EphemeralKeyProvider())
+    checkEqual(try rotated.count(), 0, "rotated store should start empty")
+    let dir = url.deletingLastPathComponent()
+    let backups = (try? FileManager.default.contentsOfDirectory(atPath: dir.path))?
+        .filter { $0.hasPrefix(url.lastPathComponent + ".undecryptable-") } ?? []
+    check(!backups.isEmpty, "old blob not preserved on rotation")
+    for b in backups { try? FileManager.default.removeItem(at: dir.appendingPathComponent(b)) }
 }
 
 test("incremental offsets: only new lines on rescan") {

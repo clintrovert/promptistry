@@ -1,0 +1,14 @@
+{
+  "id": "copilot",
+  "name": "Copilot CLI",
+  "roots": ["$COPILOT_HOME", "~/.copilot"],
+  "status": "source-derived",
+  "sources": [
+    {
+      "format": "sqlite",
+      "path": "session-store.db",
+      "query": "SELECT t.user_message AS text, t.session_id AS session, s.cwd AS project, CAST(strftime('%s', t.timestamp) AS INTEGER) * 1000 AS ts_ms, t.id AS cursor FROM turns t JOIN sessions s ON s.id = t.session_id WHERE t.user_message IS NOT NULL AND t.id > ? ORDER BY t.id",
+      "exclude": []
+    }
+  ]
+}

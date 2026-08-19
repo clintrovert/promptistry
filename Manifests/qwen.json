@@ -1,0 +1,16 @@
+{
+  "id": "qwen",
+  "name": "Qwen Code",
+  "roots": ["~/.qwen"],
+  "status": "source-derived",
+  "sources": [
+    {
+      "glob": "tmp/*/chats/*.jsonl",
+      "format": "jsonl",
+      "match": { "type": "user", "message.role": "user" },
+      "text": "message.content",
+      "session": "session_id",
+      "exclude": []
+    }
+  ]
+}

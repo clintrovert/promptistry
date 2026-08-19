@@ -1,0 +1,17 @@
+{
+  "id": "aider",
+  "name": "aider",
+  "roots": ["$AIDER_PROJECTS"],
+  "status": "source-derived",
+  "sources": [
+    {
+      "glob": "**/.aider.chat.history.md",
+      "format": "lines",
+      "linePattern": "^#### (?!\\s*$)(.+)$",
+      "exclude": [
+        { "prefix": "/" },
+        { "prefix": "<blank>" }
+      ]
+    }
+  ]
+}

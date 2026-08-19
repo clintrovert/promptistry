@@ -15,11 +15,23 @@ public struct EphemeralKeyProvider: KeyProvider {
     public func key() throws -> SymmetricKey { stored }
 }
 
-/// 256-bit key in the login Keychain (generic password, accessible when unlocked).
-/// Created on first use.
-public struct KeychainKeyProvider: KeyProvider {
+/// 256-bit key in the login Keychain.
+///
+/// All keychain I/O goes through /usr/bin/security rather than the SecItem
+/// API, for one hard-won reason: macOS partition lists. An ad-hoc-signed
+/// binary changes identity on every rebuild, so items it creates via
+/// SecItemAdd become unreadable-without-a-blocking-GUI-dialog for the next
+/// build — and the legacy file keychain ignores kSecUseAuthenticationUI, so
+/// the dialog cannot be suppressed. Items created *and read* by the
+/// security(1) tool stay within its own partition ("apple-tool:") and never
+/// prompt, regardless of how often this binary is rebuilt. Every subprocess
+/// carries a hard timeout; on any failure the key is rotated — the store is
+/// derived data and rebuilds from the tools' logs.
+public final class KeychainKeyProvider: KeyProvider, @unchecked Sendable {
     public let service: String
     public let account: String
+    private let lock = NSLock()
+    private var cached: SymmetricKey?
 
     public init(service: String = "com.promptistry.store", account: String = "store-key") {
         self.service = service
@@ -27,31 +39,61 @@ public struct KeychainKeyProvider: KeyProvider {
     }
 
     public func key() throws -> SymmetricKey {
-        var query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let data = item as? Data, data.count == 32 {
-            return SymmetricKey(data: data)
+        lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
+        if let hex = Self.runSecurity(["find-generic-password",
+                                       "-s", service, "-a", account, "-w"]),
+           let key = Self.decodeHexKey(Data(hex.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) {
+            cached = key
+            return key
         }
-        if status != errSecItemNotFound && status != errSecSuccess {
-            throw PromptistryError.keychain(status)
-        }
-        // First run: generate and persist.
+        // Missing, unreadable, or timed out: rotate.
+        _ = Self.runSecurity(["delete-generic-password", "-s", service, "-a", account])
         let key = SymmetricKey(size: .bits256)
-        let keyData = key.withUnsafeBytes { Data($0) }
-        query.removeValue(forKey: kSecReturnData as String)
-        query.removeValue(forKey: kSecMatchLimit as String)
-        query[kSecValueData as String] = keyData
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-        let addStatus = SecItemAdd(query as CFDictionary, nil)
-        guard addStatus == errSecSuccess else { throw PromptistryError.keychain(addStatus) }
+        let hex = key.withUnsafeBytes { Data($0) }.map { String(format: "%02x", $0) }.joined()
+        guard Self.runSecurity(["add-generic-password", "-U",
+                                "-s", service, "-a", account, "-w", hex, "-A"]) != nil else {
+            throw PromptistryError.crypto("security add-generic-password failed")
+        }
+        cached = key
         return key
+    }
+
+    static func decodeHexKey(_ data: Data) -> SymmetricKey? {
+        guard data.count == 64, let hex = String(data: data, encoding: .utf8) else { return nil }
+        var bytes = Data(); bytes.reserveCapacity(32)
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            guard let b = UInt8(hex[idx..<next], radix: 16) else { return nil }
+            bytes.append(b); idx = next
+        }
+        return SymmetricKey(data: bytes)
+    }
+
+    /// Run security(1) with a hard timeout. Returns stdout on exit 0, nil on
+    /// failure or timeout (the process is killed — which also dismisses any
+    /// permission dialog a hostile ACL might have spawned).
+    static func runSecurity(_ args: [String], timeout: TimeInterval = 5) -> String? {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+        p.arguments = args
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return nil }
+        let deadline = Date().addingTimeInterval(timeout)
+        while p.isRunning && Date() < deadline {
+            usleep(50_000)
+        }
+        if p.isRunning {
+            p.terminate()
+            usleep(200_000)
+            if p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            return nil
+        }
+        guard p.terminationStatus == 0 else { return nil }
+        return String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)
     }
 }
 
